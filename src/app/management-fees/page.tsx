@@ -23,7 +23,7 @@ import { useApi } from "@/lib/use-api";
 import { useMonth } from "@/lib/use-month";
 import { useProperty } from "@/lib/use-property";
 
-type Filter = "ALL" | "NOT_VERIFIED" | "REVERIFY" | "VERIFIED" | "UNPAID" | "PAID" | "CHANGED" | "ZERO" | "OVERRIDDEN" | "EXTRAS" | "MOVED";
+type Filter = "ALL" | "NOT_VERIFIED" | "REVERIFY" | "VERIFIED" | "UNPAID" | "PAID" | "CHANGED" | "ZERO" | "OVERRIDDEN" | "EXTRAS" | "MOVED" | "HOT_WATER";
 
 /** 확인 상태별 줄 색 (왼쪽 굵은 선 + 연한 바탕) */
 const verifyRowStyle: Record<ManagementFee["verificationStatus"], string> = {
@@ -49,6 +49,7 @@ export default function ManagementFeesPage() {
   const scope = useScope(properties);
   const [month, setMonth] = useMonth();
   const [filter, setFilter] = useState<Filter>("ALL");
+  const [editingHotWater, setEditingHotWater] = useState<ManagementFee | null>(null);
   const [editing, setEditing] = useState<ManagementFee | null>(null);
   const [editingExtras, setEditingExtras] = useState<ManagementFee | null>(null);
   const [movingRoom, setMovingRoom] = useState<ManagementFee | null>(null);
@@ -96,6 +97,8 @@ export default function ManagementFeesPage() {
         return items.filter((f) => f.extras.length > 0);
       case "MOVED":
         return items.filter((f) => f.movedRoomId !== null);
+      case "HOT_WATER":
+        return items.filter((f) => f.hotWaterStatus !== "NONE");
       case "OVERRIDDEN":
         return items.filter((f) => f.overrideAmount !== null);
       default:
@@ -125,6 +128,12 @@ export default function ManagementFeesPage() {
   const verifiedCount = items.filter((f) => f.verificationStatus === "VERIFIED").length;
   const reverifyCount = items.filter((f) => f.verificationStatus === "CHANGED").length;
   const notVerifiedCount = items.length - verifiedCount - reverifyCount;
+  // 온수: 풀빌라 손님이 현장에 낸 요금을 우리가 현장에서 받는다 (지급액과 별개)
+  const hotWaterRooms = items.some((f) => f.hotWaterAvailable || f.hotWaterStatus !== "NONE");
+  const hotWaterItems = items.filter((f) => f.hotWaterStatus !== "NONE");
+  const hotWaterUnreceived = hotWaterItems.filter((f) => f.hotWaterStatus === "UNRECEIVED");
+  const hotWaterUnreceivedTotal = hotWaterUnreceived.reduce((sum, f) => sum + (f.hotWaterAmount ?? 0), 0);
+  const hotWaterReceivedTotal = hotWaterItems.reduce((sum, f) => sum + (f.hotWaterStatus === "RECEIVED" ? (f.hotWaterAmount ?? 0) : 0), 0);
   const verifiedPercent = items.length ? Math.round((verifiedCount / items.length) * 100) : 0;
 
   /** 보이는 관리비 한 줄을 바꾼다 (목록을 다시 읽지 않음) */
@@ -161,6 +170,20 @@ export default function ManagementFeesPage() {
       const confirmed = confirmedFees.current.get(fee.id);
       if (confirmed) showFee(confirmed);
       setNotice(`${roomLabel(fee.roomName)} ${fee.bookerName ?? ""} 확인을 저장하지 못해 되돌렸습니다: ${(e as Error).message}`);
+    }
+  };
+
+  /** 온수 요금 받음 표시·취소. 목록을 다시 읽지 않고 그 줄만 바꾼다 */
+  const toggleHotWaterReceived = async (fee: ManagementFee) => {
+    const received = fee.hotWaterStatus !== "RECEIVED";
+    const label = `${roomLabel(fee.movedRoomName ?? fee.roomName)} ${fee.bookerName ?? ""} 온수 ${formatWon(fee.hotWaterAmount ?? 0)}`;
+    if (!confirm(received ? `${label}을 현장에서 받았다고 표시할까요?` : `${label}의 받음을 취소할까요?`)) return;
+    setNotice(null);
+    try {
+      const [updated] = await api.post<ManagementFee[]>("/management-fees/hot-water/receipts", { ids: [fee.id], received });
+      showFee(updated);
+    } catch (e) {
+      setNotice(`${label} 받음을 저장하지 못했습니다: ${(e as Error).message}`);
     }
   };
 
@@ -316,6 +339,19 @@ export default function ManagementFeesPage() {
         />
       </div>
 
+      {hotWaterItems.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm">
+          <span className="font-medium text-sky-900">온수 (현장에서 받을 돈)</span>
+          <span className={hotWaterUnreceived.length ? "font-semibold text-sky-900" : "text-slate-500"}>
+            받을 돈 {formatWon(hotWaterUnreceivedTotal)} · {hotWaterUnreceived.length}건
+          </span>
+          <span className="text-slate-500">
+            받음 {formatWon(hotWaterReceivedTotal)} · {hotWaterItems.length - hotWaterUnreceived.length}건
+          </span>
+          <span className="text-xs text-slate-500">지급액(관리비 + 추가요금)과 따로 셉니다.</span>
+        </div>
+      )}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div className="overflow-x-auto">
           <Segmented<Filter>
@@ -333,6 +369,7 @@ export default function ManagementFeesPage() {
               { value: "OVERRIDDEN", label: "수정됨" },
               ...(withExtras ? [{ value: "EXTRAS" as const, label: `추가요금 ${withExtras}` }] : []),
               ...(moved ? [{ value: "MOVED" as const, label: `객실 변경 ${moved}` }] : []),
+              ...(hotWaterItems.length ? [{ value: "HOT_WATER" as const, label: `온수 ${hotWaterItems.length}` }] : []),
             ]}
           />
         </div>
@@ -390,7 +427,6 @@ export default function ManagementFeesPage() {
                   <th className="px-2 py-2.5 font-medium">입실</th>
                   <th className="px-2 py-2.5 font-medium">객실</th>
                   <th className="px-2 py-2.5 font-medium">예약</th>
-                  <th className="px-2 py-2.5 font-medium">구분</th>
                   <th className="px-2 py-2.5 text-right font-medium" title="이 객실의 판매가 합계 (취소수수료 포함). 아래는 수수료를 뺀 정산금액">
                     매출
                   </th>
@@ -398,7 +434,12 @@ export default function ManagementFeesPage() {
                   <th className="px-2 py-2.5 font-medium">추가요금</th>
                   <th className="px-2 py-2.5 text-right font-medium">지급액</th>
                   <th className="px-2 py-2.5 font-medium">입금</th>
-                  <th className="px-3 py-2.5 text-center font-medium">확인</th>
+                  {hotWaterRooms && (
+                    <th className="px-2 py-2.5 font-medium" title="풀빌라 손님이 현장에 낸 온수 요금. 우리가 현장에서 받을 돈 (지급액과 별개)">
+                      온수
+                    </th>
+                  )}
+                  <th className="px-2 py-2.5 text-center font-medium">확인</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -424,7 +465,7 @@ export default function ManagementFeesPage() {
                       {formatDate(fee.checkInDate)}
                       {fee.nights !== null && <p className="text-xs text-slate-400">{fee.nights}박</p>}
                     </td>
-                    <td className="whitespace-nowrap px-2 py-2.5">
+                    <td className="min-w-[5.5rem] px-2 py-2.5">
                       <RoomCell fee={fee} onEdit={() => setMovingRoom(fee)} />
                     </td>
                     <td className="px-2 py-2.5">
@@ -433,14 +474,6 @@ export default function ManagementFeesPage() {
                         <span className="text-slate-700">{fee.bookerName ?? "-"}</span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-400">{fee.reservationNumber}</p>
-                    </td>
-                    <td className="px-2 py-2.5">
-                      {/* 지급 대상은 평소 상태라 글자로만, 예외(취소·투숙 없음·단가 없음)만 배지로 */}
-                      {fee.basis === "CHARGED" ? (
-                        <span className="whitespace-nowrap text-slate-500">{feeBasisLabel[fee.basis]}</span>
-                      ) : (
-                        <Badge tone={basisTone[fee.basis]}>{feeBasisLabel[fee.basis]}</Badge>
-                      )}
                     </td>
                     <td className="whitespace-nowrap px-2 py-2.5 text-right">
                       {fee.grossAmount === null ? (
@@ -484,7 +517,12 @@ export default function ManagementFeesPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-center">
+                    {hotWaterRooms && (
+                      <td className="whitespace-nowrap px-2 py-2.5">
+                        <HotWaterCell fee={fee} onEdit={() => setEditingHotWater(fee)} onToggleReceived={() => void toggleHotWaterReceived(fee)} />
+                      </td>
+                    )}
+                    <td className="px-2 py-2 text-center">
                       <VerifyButton fee={fee} onClick={() => void toggleVerified(fee)} />
                     </td>
                   </tr>
@@ -518,6 +556,17 @@ export default function ManagementFeesPage() {
           }}
         />
       )}
+      {editingHotWater && (
+        <HotWaterDialog
+          key={editingHotWater.id}
+          fee={editingHotWater}
+          onClose={() => setEditingHotWater(null)}
+          onSaved={(updated) => {
+            setEditingHotWater(null);
+            showFee(updated);
+          }}
+        />
+      )}
       {editing && (
         <OverrideDialog
           key={editing.id}
@@ -536,7 +585,7 @@ export default function ManagementFeesPage() {
 /** 줄마다 크게 보이는 확인 버튼 */
 function VerifyButton({ fee, onClick }: { fee: ManagementFee; onClick: () => void }) {
   const base =
-    "inline-flex h-9 min-w-[6.5rem] items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60";
+    "inline-flex h-9 min-w-[5.5rem] items-center justify-center gap-1.5 rounded-lg px-2.5 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-60";
   if (fee.verificationStatus === "VERIFIED") {
     return (
       <button
@@ -671,6 +720,136 @@ function OverrideDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose
   );
 }
 
+/** 온수 칸: 풀빌라만. 금액을 누르면 고치고, 아래 버튼으로 받음을 표시한다 */
+function HotWaterCell({ fee, onEdit, onToggleReceived }: { fee: ManagementFee; onEdit: () => void; onToggleReceived: () => void }) {
+  if (fee.hotWaterStatus === "NONE") {
+    if (!fee.hotWaterAvailable || fee.status === "CANCELLED") return <span className="text-slate-300">-</span>;
+    return (
+      <button
+        type="button"
+        onClick={onEdit}
+        title="현장에서 온수를 썼으면 눌러서 요금을 적습니다"
+        className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-sky-50 hover:text-sky-700"
+      >
+        + 온수
+      </button>
+    );
+  }
+  const received = fee.hotWaterStatus === "RECEIVED";
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onEdit}
+        disabled={received}
+        title={received ? "받은 온수 요금은 '받음'을 취소한 뒤 고칠 수 있습니다" : (fee.hotWaterMemo ?? "눌러서 온수 요금을 고칩니다")}
+        className="-mx-2 rounded-md px-2 py-0.5 text-left font-medium text-sky-800 hover:bg-sky-50 disabled:cursor-default disabled:hover:bg-transparent"
+      >
+        {formatWon(fee.hotWaterAmount ?? 0)}
+      </button>
+      <button
+        type="button"
+        onClick={onToggleReceived}
+        title={received ? `${fee.hotWaterReceivedAt ? formatDateTime(fee.hotWaterReceivedAt) + " 받음 · " : ""}누르면 받음을 취소합니다` : "아직 못 받음. 현장에서 받았으면 눌러서 받음으로 표시합니다"}
+        className={`mt-0.5 block rounded px-1.5 py-0.5 text-xs font-medium ${
+          received ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-amber-50 text-amber-800 hover:bg-amber-100"
+        }`}
+      >
+        {received ? "✓ 받음" : "받을 돈"}
+      </button>
+    </div>
+  );
+}
+
+const HOT_WATER_DEFAULT = 80_000;
+
+function HotWaterDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose: () => void; onSaved: (fee: ManagementFee) => void }) {
+  const [amount, setAmount] = useState(String(fee.hotWaterAmount ?? HOT_WATER_DEFAULT));
+  const [memo, setMemo] = useState(fee.hotWaterMemo ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (body: { amount: number | null; memo: string | null }) => {
+    setSaving(true);
+    setError(null);
+    try {
+      onSaved(await api.put<ManagementFee>(`/management-fees/${fee.id}/hot-water`, body));
+    } catch (e) {
+      setError((e as Error).message);
+      setSaving(false);
+    }
+  };
+
+  const parsed = Number(amount.replaceAll(",", ""));
+  const valid = amount.trim() !== "" && Number.isFinite(parsed) && parsed > 0;
+
+  return (
+    <Modal open onClose={onClose} title="온수 사용">
+      <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm">
+        <p className="font-medium">
+          {roomLabel(fee.movedRoomName ?? fee.roomName)} · {fee.bookerName ?? "예약자 없음"}
+        </p>
+        <p className="mt-0.5 text-slate-500">
+          {formatDate(fee.checkInDate)} 입실 · {fee.nights ?? "-"}박 · {platformLabel[fee.source]} {fee.reservationNumber}
+        </p>
+        <p className="mt-2 text-slate-500">손님이 현장에 낸 온수 요금입니다. 이 돈은 현장에서 우리가 받습니다 (지급액과 따로 셉니다).</p>
+      </div>
+
+      <form
+        className="mt-4 space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid) save({ amount: parsed, memo: memo.trim() || null });
+        }}
+      >
+        <label className="block">
+          <span className="text-sm font-medium">온수 요금</span>
+          <div className="relative mt-1">
+            <input
+              inputMode="numeric"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^\d,]/g, ""))}
+              placeholder={String(HOT_WATER_DEFAULT)}
+              className="h-10 w-full rounded-lg border border-slate-300 px-3 pr-8 text-right focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100"
+              autoFocus
+            />
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">원</span>
+          </div>
+        </label>
+        <label className="block">
+          <span className="text-sm font-medium">메모 (선택)</span>
+          <input
+            value={memo}
+            onChange={(e) => setMemo(e.target.value)}
+            placeholder="예: 2박 모두 사용"
+            className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100"
+          />
+        </label>
+
+        {error && <Alert>{error}</Alert>}
+
+        <div className="flex items-center justify-between pt-2">
+          {fee.hotWaterAmount !== null ? (
+            <Button variant="danger" disabled={saving} onClick={() => save({ amount: null, memo: null })}>
+              온수 안 씀으로 지우기
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button variant="ghost" onClick={onClose} disabled={saving}>
+              취소
+            </Button>
+            <Button type="submit" variant="primary" disabled={!valid} loading={saving}>
+              저장
+            </Button>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 /** 지금 시각 (서버 형식 "2026-11-16T15:30:00", 화면에 바로 보여 줄 확인 시각) */
 function localNow(): string {
   const d = new Date();
@@ -715,6 +894,12 @@ function FeeAmountCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void
           {formatWon(fee.amount)}
           {!locked && <span className="ml-1 text-xs font-normal text-slate-300 group-hover:text-brand-600">✎</span>}
         </span>
+      )}
+      {/* 지급 대상은 평소 상태라 적지 않고, 예외(취소·투숙 없음·단가 없음)만 배지로 */}
+      {fee.basis !== "CHARGED" && (
+        <p className="mt-0.5">
+          <Badge tone={basisTone[fee.basis]}>{feeBasisLabel[fee.basis]}</Badge>
+        </p>
       )}
     </button>
   );

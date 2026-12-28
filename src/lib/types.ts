@@ -129,6 +129,14 @@ export interface ManagementFee {
   verifiedAt: string | null;
   /** 확인할 때의 지급액 */
   verifiedAmount: number | null;
+  /** 온수 사용을 적을 수 있는 객실인지 (풀빌라만) */
+  hotWaterAvailable: boolean;
+  /** 온수 사용 요금. 손님이 현장에 내고 우리가 현장에서 받을 돈 (지급액과 별개). null이면 안 씀 */
+  hotWaterAmount: number | null;
+  hotWaterMemo: string | null;
+  /** NONE: 안 씀, UNRECEIVED: 받을 돈, RECEIVED: 받음 */
+  hotWaterStatus: "NONE" | "UNRECEIVED" | "RECEIVED";
+  hotWaterReceivedAt: string | null;
 }
 
 export interface MonthlyManagementFee {
