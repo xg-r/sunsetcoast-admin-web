@@ -224,7 +224,7 @@ export default function ManagementFeesPage() {
         title="현장 관리비"
         description="예약 1건의 객실마다 1회 지급합니다 (박수 무관, 취소 0원). 입실일이 속한 달에 포함되고, 객실 명의 사업자가 지급합니다. 손님이 바베큐·추가인원 요금을 숙박비와 함께 우리 계좌로 보냈다면 '추가요금'에 적어 관리비와 같이 이체합니다. 현장에 입금한 뒤 행을 골라 '입금 완료'로 표시합니다."
         actions={
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-3 whitespace-nowrap">
             <Link href="/management-fees/paid" className="text-sm font-medium text-brand-700 hover:underline">
               입금 내역 보기 →
             </Link>
@@ -387,20 +387,18 @@ export default function ManagementFeesPage() {
                       className="h-4 w-4 accent-brand-600"
                     />
                   </th>
-                  <th className="px-4 py-2.5 font-medium">입실</th>
-                  <th className="px-4 py-2.5 font-medium">객실</th>
-                  <th className="px-4 py-2.5 font-medium">예약</th>
-                  <th className="px-3 py-2.5 text-right font-medium">박수</th>
-                  <th className="px-4 py-2.5 font-medium">구분</th>
-                  <th className="px-4 py-2.5 text-right font-medium" title="이 객실의 판매가 합계 (취소수수료 포함). 아래는 수수료를 뺀 정산금액">
+                  <th className="px-2 py-2.5 font-medium">입실</th>
+                  <th className="px-2 py-2.5 font-medium">객실</th>
+                  <th className="px-2 py-2.5 font-medium">예약</th>
+                  <th className="px-2 py-2.5 font-medium">구분</th>
+                  <th className="px-2 py-2.5 text-right font-medium" title="이 객실의 판매가 합계 (취소수수료 포함). 아래는 수수료를 뺀 정산금액">
                     매출
                   </th>
-                  <th className="px-4 py-2.5 text-right font-medium">관리비</th>
-                  <th className="px-4 py-2.5 font-medium">추가요금</th>
-                  <th className="px-4 py-2.5 text-right font-medium">지급액</th>
-                  <th className="px-4 py-2.5 font-medium">입금</th>
+                  <th className="px-2 py-2.5 text-right font-medium">관리비</th>
+                  <th className="px-2 py-2.5 font-medium">추가요금</th>
+                  <th className="px-2 py-2.5 text-right font-medium">지급액</th>
+                  <th className="px-2 py-2.5 font-medium">입금</th>
                   <th className="px-3 py-2.5 text-center font-medium">확인</th>
-                  <th className="w-16 px-3 py-2.5" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -422,27 +420,29 @@ export default function ManagementFeesPage() {
                         />
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5">{formatDate(fee.checkInDate)}</td>
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap px-2 py-2.5">
+                      {formatDate(fee.checkInDate)}
+                      {fee.nights !== null && <p className="text-xs text-slate-400">{fee.nights}박</p>}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-2.5">
                       <RoomCell fee={fee} onEdit={() => setMovingRoom(fee)} />
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-2 py-2.5">
                       <div className="flex items-center gap-1.5">
                         <Badge>{platformLabel[fee.source]}</Badge>
                         <span className="text-slate-700">{fee.bookerName ?? "-"}</span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-400">{fee.reservationNumber}</p>
                     </td>
-                    <td className="px-3 py-2.5 text-right text-slate-500">{fee.nights ?? "-"}</td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-2 py-2.5">
                       {/* 지급 대상은 평소 상태라 글자로만, 예외(취소·투숙 없음·단가 없음)만 배지로 */}
                       {fee.basis === "CHARGED" ? (
-                        <span className="text-slate-500">{feeBasisLabel[fee.basis]}</span>
+                        <span className="whitespace-nowrap text-slate-500">{feeBasisLabel[fee.basis]}</span>
                       ) : (
                         <Badge tone={basisTone[fee.basis]}>{feeBasisLabel[fee.basis]}</Badge>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="whitespace-nowrap px-2 py-2.5 text-right">
                       {fee.grossAmount === null ? (
                         <span className="text-slate-300" title="정산 행이 없는 다중 객실 예약이라 객실별 매출을 모릅니다">
                           -
@@ -456,25 +456,16 @@ export default function ManagementFeesPage() {
                         </div>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
-                      {fee.overrideAmount !== null ? (
-                        <div title={fee.overrideReason ?? undefined}>
-                          <span className="font-semibold text-brand-700">{formatWon(fee.amount)}</span>
-                          <p className="text-xs text-slate-400">
-                            <span className="line-through">{formatWon(fee.calculatedAmount)}</span> · 수정됨
-                          </p>
-                        </div>
-                      ) : (
-                        <span className={fee.amount === 0 ? "text-slate-300" : "font-medium"}>{formatWon(fee.amount)}</span>
-                      )}
+                    <td className="whitespace-nowrap px-2 py-2.5 text-right">
+                      <FeeAmountCell fee={fee} onEdit={() => setEditing(fee)} />
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-2 py-2.5">
                       <ExtrasCell fee={fee} onEdit={() => setEditingExtras(fee)} />
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="whitespace-nowrap px-2 py-2.5 text-right">
                       <span className={fee.payableAmount === 0 ? "text-slate-300" : "font-semibold text-slate-900"}>{formatWon(fee.payableAmount)}</span>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5">
+                    <td className="whitespace-nowrap px-2 py-2.5">
                       {fee.paymentStatus === "NONE" ? (
                         <span className="text-slate-300">-</span>
                       ) : (
@@ -495,17 +486,6 @@ export default function ManagementFeesPage() {
                     </td>
                     <td className="px-3 py-2 text-center">
                       <VerifyButton fee={fee} onClick={() => void toggleVerified(fee)} />
-                    </td>
-                    <td className="px-3 py-2.5 text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={fee.paidAt !== null}
-                        title={fee.paidAt !== null ? "입금 완료된 관리비는 입금 완료를 취소한 뒤 고칠 수 있습니다" : undefined}
-                        onClick={() => setEditing(fee)}
-                      >
-                        수정
-                      </Button>
                     </td>
                   </tr>
                 ))}
@@ -712,6 +692,34 @@ function extraSummary(e: { item: ManagementFeeExtraItem; quantity: number; night
 }
 
 /** 표의 추가요금 칸: 없으면 '+ 추가' 버튼, 있으면 합계와 항목 (누르면 편집) */
+/** 관리비 금액. 누르면 금액을 고친다 (따로 '수정' 열을 두지 않아 표가 한 화면에 들어온다) */
+function FeeAmountCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void }) {
+  const locked = fee.paidAt !== null;
+  return (
+    <button
+      type="button"
+      onClick={onEdit}
+      disabled={locked}
+      title={locked ? "입금 완료된 관리비는 입금 완료를 취소한 뒤 고칠 수 있습니다" : (fee.overrideReason ?? "눌러서 관리비를 고칩니다")}
+      className="group -mx-2 rounded-md px-2 py-1 text-right hover:bg-brand-50 disabled:cursor-default disabled:hover:bg-transparent"
+    >
+      {fee.overrideAmount !== null ? (
+        <>
+          <span className="font-semibold text-brand-700">{formatWon(fee.amount)}</span>
+          <p className="text-xs text-slate-400">
+            <span className="line-through">{formatWon(fee.calculatedAmount)}</span> · 수정됨
+          </p>
+        </>
+      ) : (
+        <span className={fee.amount === 0 ? "text-slate-300" : "font-medium"}>
+          {formatWon(fee.amount)}
+          {!locked && <span className="ml-1 text-xs font-normal text-slate-300 group-hover:text-brand-600">✎</span>}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function ExtrasCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void }) {
   const locked = fee.paidAt !== null;
   const title = locked ? "입금 완료된 관리비는 입금 완료를 취소한 뒤 고칠 수 있습니다" : "추가요금 입력";
@@ -723,7 +731,7 @@ function ExtrasCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void })
         onClick={onEdit}
         disabled={locked}
         title={title}
-        className="rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-brand-50 hover:text-brand-700 disabled:pointer-events-none disabled:opacity-40"
+        className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-brand-50 hover:text-brand-700 disabled:pointer-events-none disabled:opacity-40"
       >
         + 추가
       </button>
