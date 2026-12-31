@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import { DirectReservationForm } from "@/components/direct-reservation-form";
+import { extraSummary, settleToLabel } from "@/components/extras-editor";
 import { MonthPicker } from "@/components/month-picker";
 import { ScopeFilters, useScope } from "@/components/scope-filters";
 import { Alert, Badge, Button, Card, Drawer, EmptyState, PageHeader, SearchInput, Segmented, Spinner, Stat } from "@/components/ui";
@@ -76,7 +77,7 @@ export default function ReservationsPage() {
 
   // 손님 입금을 아직 받지 않은 직접 입력 예약 (이 달, 업소·객실 범위 안)
   const unpaid = useMemo(() => all.filter((r) => isUnpaid(r) && r.rooms.some((room) => scope.selectedRooms.has(room.id))), [all, scope.selectedRooms]);
-  const unpaidTotal = unpaid.reduce((sum, r) => sum + (r.netAmount ?? 0), 0);
+  const unpaidTotal = unpaid.reduce((sum, r) => sum + guestTotal(r), 0);
 
   const stats = useMemo(() => {
     const confirmed = rows.filter((r) => r.status === "CONFIRMED");
@@ -90,6 +91,7 @@ export default function ReservationsPage() {
       nights: confirmed.reduce((s, r) => s + (r.nights ?? 0), 0),
       gross,
       net: ours.reduce((s, r) => s + (r.netAmount ?? 0), 0),
+      siteExtra: ours.reduce((s, r) => s + (r.siteExtraAmount ?? 0), 0),
       ownerPaid: rows.length - ours.length,
       commissionRate: gross > 0 ? (commission / gross) * 100 : null,
     };
@@ -151,7 +153,7 @@ export default function ReservationsPage() {
                 : undefined
           }
         />
-        <Stat label="정산금액 (입금)" value={data ? formatWon(stats.net) : "-"} hint="수수료·할인 차감 후" />
+        <Stat label="정산금액 (입금)" value={data ? formatWon(stats.net) : "-"} hint={stats.siteExtra > 0 ? `현장에 줄 추가요금 ${formatWon(stats.siteExtra)} 별도` : "수수료·할인 차감 후"} />
       </div>
 
       <div className="mb-3 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -258,9 +260,13 @@ export default function ReservationsPage() {
                         {r.weekend && <Badge tone="violet">주말</Badge>}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-right">{formatWon(r.grossAmount)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      {formatWon(r.grossAmount)}
+                      {!!r.ourExtraAmount && <p className="text-xs text-slate-400">추가요금 {formatWon(r.ourExtraAmount)} 포함</p>}
+                    </td>
                     <td className={`whitespace-nowrap px-4 py-3 text-right font-semibold ${r.status === "CANCELLED" ? "" : "text-slate-900"}`}>
                       {formatWon(r.netAmount)}
+                      {!!r.siteExtraAmount && <p className="text-xs font-normal text-brand-700">+ 현장 추가요금 {formatWon(r.siteExtraAmount)}</p>}
                     </td>
                   </tr>
                 ))}
@@ -406,7 +412,7 @@ function DirectActions({
         <div className="space-y-3">
           <p className="text-sm font-semibold">예약 취소</p>
           <label className="block">
-            <span className="mb-1 block text-xs font-medium text-slate-500">받은 취소수수료 (환불하지 않은 금액, 전액 환불이면 비워 두세요)</span>
+            <span className="mb-1 block text-xs font-medium text-slate-500">받은 취소수수료 (환불하지 않은 금액, 전액 환불이면 비워 두세요). 추가요금은 환불한 것으로 보고 지웁니다</span>
             <input
               inputMode="numeric"
               value={fee}
@@ -534,10 +540,15 @@ function DrawerBody({ detail }: { detail: ReservationDetail }) {
           {r.roomChangeDifference !== null && r.roomChangeDifference !== 0 && (
             <AmountRow label="└ 현장 객실 변경 차액 (매출·정산금액에 포함)" value={formatWon(r.roomChangeDifference)} muted />
           )}
+          {!!r.ourExtraAmount && <AmountRow label="└ 추가요금 우리 몫 (매출·정산금액에 포함)" value={formatWon(r.ourExtraAmount)} muted />}
           {partnerDiscount !== 0 && <AmountRow label="우리 부담 할인" value={`- ${formatWon(partnerDiscount)}`} muted />}
           <AmountRow label="수수료" value={`- ${formatWon(r.commissionAmount)}`} muted />
           {otherFee !== 0 && <AmountRow label="기타 비용" value={`- ${formatWon(otherFee)}`} muted />}
           <AmountRow label="정산금액 (입금)" value={formatWon(r.netAmount)} strong />
+          {!!r.siteExtraAmount && <AmountRow label="+ 추가요금 (현장 사장님에게 정산)" value={formatWon(r.siteExtraAmount)} muted />}
+          {(!!r.siteExtraAmount || !!r.commissionAmount) && r.source === "DIRECT" && r.status === "CONFIRMED" && (
+            <AmountRow label="손님 결제 금액" value={formatWon(guestTotal(r))} strong />
+          )}
         </div>
         {platformDiscount !== 0 && (
           <p className="mt-1.5 text-xs text-slate-400">플랫폼 부담 할인 {formatWon(platformDiscount)}은 플랫폼이 내므로 정산금액에서 빠지지 않습니다.</p>
@@ -566,7 +577,12 @@ function DrawerBody({ detail }: { detail: ReservationDetail }) {
                   </div>
                   <div className="text-right">
                     <span className="font-semibold">{formatWon(fee.amount)}</span>
-                    {fee.extraAmount > 0 && <p className="text-xs text-brand-700">+ 추가요금 {formatWon(fee.extraAmount)}</p>}
+                    {fee.extras.map((e) => (
+                      <p key={e.id} className={`text-xs ${e.settleTo === "SITE" ? "text-brand-700" : "text-slate-500"}`}>
+                        + {extraSummary(e)} {formatWon(e.amount)} · {settleToLabel[e.settleTo]}
+                      </p>
+                    ))}
+                    {fee.extraAmount > 0 && <p className="mt-0.5 text-xs font-semibold">현장 지급액 {formatWon(fee.payableAmount)}</p>}
                   </div>
                 </div>
               ))}
@@ -651,6 +667,11 @@ function reservedAtLabel(r: Reservation): string {
   if (!r.checkInDate) return text;
   const days = Math.round((Date.parse(r.checkInDate + "T00:00:00Z") - Date.parse(r.reservedAt.slice(0, 10) + "T00:00:00Z")) / 86_400_000);
   return days >= 0 ? `${text} · 입실 ${days === 0 ? "당일" : `${days}일 전`}` : text;
+}
+
+/** 손님이 낸(낼) 돈 = 정산금액 + 수수료 + 현장에 넘겨 줄 추가요금 (직접 입력 예약) */
+function guestTotal(r: Reservation): number {
+  return (r.netAmount ?? 0) + (r.commissionAmount ?? 0) + (r.siteExtraAmount ?? 0);
 }
 
 /** 손님 입금을 아직 받지 않은 예약 (직접 입력한 투숙 예약만. OTA 예약은 플랫폼이 정산한다) */

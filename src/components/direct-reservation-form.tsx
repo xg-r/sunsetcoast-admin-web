@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { type ExtraDraft, extraDraftFrom, extraPayload, extraProblem, ExtrasEditor, extraTotals } from "@/components/extras-editor";
 import { propertyShortName } from "@/components/property-tabs";
 import { EXTERNAL_ROOM_NAMES } from "@/components/room-filter";
 import { Alert, Badge, Button, DateInput, Segmented, Spinner } from "@/components/ui";
@@ -52,6 +53,8 @@ export function DirectReservationForm({
   // 직접 고친 금액은 요금표 제안으로 덮어쓰지 않는다 (수정 중인 예약의 금액도)
   const [touched, setTouched] = useState<Set<string>>(() => new Set(Object.keys(prices)));
   const [discount, setDiscount] = useState(editing ? String(editing.lines.reduce((s, l) => s + l.partnerDiscount, 0) || "") : "");
+  // 카드 결제나 다른 플랫폼에서 예외로 들어온 예약의 수수료
+  const [commission, setCommission] = useState(r?.commissionAmount ? String(r.commissionAmount) : "");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | null>(r?.paymentMethod ?? "BANK_TRANSFER");
   const [paid, setPaid] = useState(r?.paid ?? false);
   const [memo, setMemo] = useState(r?.memo ?? "");
@@ -60,6 +63,10 @@ export function DirectReservationForm({
     Object.fromEntries((editing?.managementFees ?? []).map((f) => [String(f.roomId), String(f.amount)])),
   );
   const [feeTouched, setFeeTouched] = useState<Set<string>>(() => new Set(Object.keys(fees)));
+  // 객실 요금과 함께 받은 추가요금 (바베큐·추가인원 등). 관리비 정산의 추가요금으로 저장된다
+  const [extras, setExtras] = useState<ExtraDraft[]>(() =>
+    (editing?.managementFees ?? []).flatMap((f) => f.extras.map((e) => extraDraftFrom(e, f.roomId, r?.nights ?? null, f.paidAt !== null))),
+  );
   const [quote, setQuote] = useState<{ key: string; data: DirectQuote } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,11 +145,21 @@ export function DirectReservationForm({
   const currentQuote = quote?.key === quoteKey ? quote.data : null;
   const subtotal = roomIds.reduce((sum, roomId) => sum + dates.reduce((s, d) => s + (Number(prices[priceKey(roomId, d)]) || 0), 0), 0);
   const discountValue = Number(discount.replaceAll(",", "")) || 0;
+  const commissionValue = Number(commission) || 0;
   const missingPrice = roomIds.some((roomId) => dates.some((d) => prices[priceKey(roomId, d)] === undefined || prices[priceKey(roomId, d)] === ""));
   const roomsById = new Map(rooms.map((room) => [room.id, room]));
   const ownerPaid = roomIds.some((id) => EXTERNAL_ROOM_NAMES.includes(roomsById.get(id)?.name ?? ""));
-  const valid = roomIds.length > 0 && dates.length > 0 && bookerName.trim() !== "" && !missingPrice && discountValue <= subtotal;
   const paidFees = new Map((editing?.managementFees ?? []).filter((f) => f.paidAt !== null).map((f) => [f.roomId, f]));
+  // 고른 객실에서 빠진 객실의 추가요금은 첫 객실로 옮긴다 (이미 현장에 입금한 요금은 그 객실과 함께 빠진다)
+  const activeExtras = ownerPaid
+    ? []
+    : extras.flatMap((d) => (d.roomId !== null && roomIds.includes(d.roomId) ? [d] : d.locked || !roomIds.length ? [] : [{ ...d, roomId: roomIds[0] }]));
+  const extraSums = extraTotals(activeExtras, nights);
+  const extraSum = extraSums.site + extraSums.ours;
+  // 입금 완료된 관리비에는 현장 몫을 더할 수 없다
+  const extraOnPaidFee = activeExtras.some((d) => !d.locked && d.settleTo === "SITE" && d.roomId !== null && paidFees.has(d.roomId));
+  const extrasValid = !extraOnPaidFee && activeExtras.every((d) => d.locked || extraProblem(d, nights) === null);
+  const valid = roomIds.length > 0 && dates.length > 0 && bookerName.trim() !== "" && !missingPrice && discountValue + commissionValue <= subtotal && extrasValid;
   const feeDefault = (roomId: number) => currentQuote?.managementFeeDefaults?.[String(roomId)] ?? null;
   const setFee = (roomId: number, value: string) => {
     setFees({ ...fees, [String(roomId)]: value });
@@ -165,6 +182,24 @@ export function DirectReservationForm({
     setTouched(new Set());
   };
 
+  /** 총 매출을 넣으면 요금표 금액 비율로 (요금표가 없으면 똑같이) 박별로 나눈다. 나머지는 마지막 칸에 */
+  const fillTotal = (value: string) => {
+    const cells = dates.flatMap((date) => roomIds.map((roomId) => ({ roomId, date, key: priceKey(roomId, date) })));
+    const suggested = cells.map((c) => currentQuote?.nights.find((n) => n.date === c.date)?.prices[String(c.roomId)] ?? 0);
+    const weights = suggested.every((w) => w > 0) ? suggested : cells.map(() => 1);
+    const weightSum = weights.reduce((s, w) => s + w, 0);
+    const total = Number(value);
+    let rest = total;
+    const next = { ...prices };
+    cells.forEach((c, i) => {
+      const part = i === cells.length - 1 ? rest : Math.floor((total * weights[i]) / weightSum);
+      rest -= part;
+      next[c.key] = value === "" ? "" : String(part);
+    });
+    setPrices(next);
+    setTouched(new Set([...touched, ...cells.map((c) => c.key)]));
+  };
+
   const save = async (allowOverlap: boolean) => {
     setSaving(true);
     setError(null);
@@ -177,6 +212,7 @@ export function DirectReservationForm({
       salesChannel: channel,
       nightlyPrices: roomIds.flatMap((roomId) => dates.map((date) => ({ roomId, date, amount: Number(prices[priceKey(roomId, date)]) }))),
       discount: discountValue,
+      commission: commissionValue,
       paymentMethod,
       paid,
       memo: memo.trim() || null,
@@ -185,6 +221,12 @@ export function DirectReservationForm({
       managementFees: roomIds
         .filter((roomId) => (fees[String(roomId)] ?? "") !== "")
         .map((roomId) => ({ roomId, amount: Number(fees[String(roomId)]) })),
+      // 소유주 입금 예약에는 추가요금이 없다. 우리 입금에서 바뀐 예약이면 적어 둔 것을 지운다
+      extras: ownerPaid
+        ? r?.paymentReceiver === "US"
+          ? []
+          : null
+        : roomIds.map((roomId) => ({ roomId, items: activeExtras.filter((d) => d.roomId === roomId).map((d) => extraPayload(d, nights)) })),
     };
     try {
       const detail = r
@@ -349,7 +391,53 @@ export function DirectReservationForm({
                 </tbody>
               </table>
             </div>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <Field label="총 매출 (직접 입력)">
+                <input
+                  inputMode="numeric"
+                  value={missingPrice && subtotal === 0 ? "" : String(subtotal)}
+                  onChange={(e) => fillTotal(e.target.value.replace(/\D/g, ""))}
+                  placeholder="0"
+                  className={`${inputClass} text-right`}
+                />
+              </Field>
+              <Field label="수수료 (카드·플랫폼)">
+                <input
+                  inputMode="numeric"
+                  value={commission}
+                  onChange={(e) => setCommission(e.target.value.replace(/\D/g, ""))}
+                  placeholder="0"
+                  className={`${inputClass} text-right`}
+                />
+              </Field>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {dates.length * roomIds.length > 1 && "총 매출을 넣으면 위 금액을 비율대로 나눕니다. "}
+              {commissionValue > 0 && subtotal > 0
+                ? `매출의 ${((commissionValue / subtotal) * 100).toFixed(1)}%가 수수료로 빠집니다.`
+                : "카드 결제나 다른 플랫폼 예약처럼 수수료가 빠지면 금액을 적으세요."}
+            </p>
             <p className="mt-1.5 text-xs text-slate-400">요금표·성수기 달력·주말(금·토, 공휴일 전날)로 채운 금액입니다. 실제 받은 금액으로 고치세요.</p>
+          </Section>
+        )}
+
+        {roomIds.length > 0 && !ownerPaid && (
+          <Section title="함께 결제한 추가요금">
+            <p className="mb-2 text-xs text-slate-500">
+              바베큐·추가인원처럼 객실 요금과 한 번에 받은 금액입니다. 위 숙박 금액에는 넣지 마세요. &lsquo;현장 사장님&rsquo; 몫은 관리비 정산의 추가요금으로
+              들어가고, &lsquo;우리&rsquo; 몫은 매출에 더합니다.
+            </p>
+            <ExtrasEditor
+              drafts={activeExtras}
+              onChange={setExtras}
+              stayNights={nights}
+              rooms={roomIds.map((id) => ({ id, label: roomLabel(roomsById.get(id)?.name ?? String(id)) }))}
+            />
+            {extraOnPaidFee && (
+              <p className="mt-2 text-xs text-rose-600">
+                이미 입금 완료된 관리비에는 현장 사장님 몫을 더할 수 없습니다. 관리비 화면에서 입금 완료를 취소한 뒤 입력해 주세요.
+              </p>
+            )}
           </Section>
         )}
 
@@ -451,10 +539,26 @@ export function DirectReservationForm({
         <dl className="mb-3 space-y-1 text-sm">
           <Row label="숙박 금액" value={formatWon(subtotal)} />
           {discountValue > 0 && <Row label="할인" value={`- ${formatWon(discountValue)}`} />}
-          <Row label={ownerPaid ? "결제 금액 (소유주 입금)" : "결제 금액"} value={formatWon(subtotal - discountValue)} strong />
-          {roomIds.length > 0 && <Row label="현장 관리비 (미입금)" value={formatWon(feeTotal)} />}
+          {extraSums.site > 0 && <Row label="추가요금 (현장 사장님)" value={`+ ${formatWon(extraSums.site)}`} />}
+          {extraSums.ours > 0 && <Row label="추가요금 (우리)" value={`+ ${formatWon(extraSums.ours)}`} />}
+          <Row label={ownerPaid ? "결제 금액 (소유주 입금)" : "손님 결제 금액"} value={formatWon(subtotal - discountValue + extraSum)} strong />
+          {commissionValue > 0 && (
+            <>
+              <Row label="수수료" value={`- ${formatWon(commissionValue)}`} />
+              <Row label="정산금액 (매출 - 할인 - 수수료)" value={formatWon(subtotal - discountValue - commissionValue + extraSums.ours)} />
+            </>
+          )}
+          {roomIds.length > 0 && (
+            <Row
+              label={extraSums.site > 0 ? "현장에 보낼 금액 (관리비 + 추가요금)" : "현장에 보낼 금액 (관리비)"}
+              value={formatWon(feeTotal + extraSums.site)}
+            />
+          )}
         </dl>
         {discountValue > subtotal && <p className="mb-2 text-xs text-rose-600">할인이 숙박 금액보다 큽니다.</p>}
+        {discountValue <= subtotal && discountValue + commissionValue > subtotal && (
+          <p className="mb-2 text-xs text-rose-600">할인과 수수료의 합이 숙박 금액보다 큽니다.</p>
+        )}
         {error && (
           <div className="mb-3">
             <Alert>{error}</Alert>

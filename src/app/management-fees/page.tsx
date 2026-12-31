@@ -2,6 +2,16 @@
 
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
+import {
+  type ExtraDraft,
+  extraDraftFrom,
+  extraPayload,
+  extraProblem,
+  ExtrasEditor,
+  extraSummary,
+  extraTotals,
+  newExtraDraft,
+} from "@/components/extras-editor";
 import { MonthPicker } from "@/components/month-picker";
 import { ownerLabel, ScopeFilters, scopeRoomsSummary, useScope } from "@/components/scope-filters";
 import { Alert, Badge, Button, Card, EmptyState, Modal, PageHeader, Segmented, Spinner, Stat } from "@/components/ui";
@@ -18,7 +28,7 @@ import {
   platformLabel,
   roomLabel,
 } from "@/lib/format";
-import type { FeeBasis, ManagementFee, ManagementFeeExtraItem, MonthlyManagementFee, Room } from "@/lib/types";
+import type { FeeBasis, ManagementFee, MonthlyManagementFee, Room } from "@/lib/types";
 import { useApi } from "@/lib/use-api";
 import { useMonth } from "@/lib/use-month";
 import { useProperty } from "@/lib/use-property";
@@ -857,19 +867,6 @@ function localNow(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-const extraItems: Record<ManagementFeeExtraItem, { label: string; unitPrice: number | null; perNight: boolean }> = {
-  BBQ: { label: "바베큐", unitPrice: 30000, perNight: false },
-  EXTRA_PERSON: { label: "추가인원", unitPrice: 20000, perNight: true },
-  OTHER: { label: "기타", unitPrice: null, perNight: false },
-};
-
-/** 추가요금 한 건 요약: "추가인원 2명 × 1박", "바베큐 1회" */
-function extraSummary(e: { item: ManagementFeeExtraItem; quantity: number; nights: number | null; memo: string | null }): string {
-  if (e.item === "EXTRA_PERSON") return `추가인원 ${e.quantity}명 × ${e.nights ?? "-"}박`;
-  if (e.item === "BBQ") return `바베큐 ${e.quantity}회`;
-  return `${e.memo ?? "기타"}${e.quantity > 1 ? ` × ${e.quantity}` : ""}`;
-}
-
 /** 표의 추가요금 칸: 없으면 '+ 추가' 버튼, 있으면 합계와 항목 (누르면 편집) */
 /** 관리비 금액. 누르면 금액을 고친다 (따로 '수정' 열을 두지 않아 표가 한 화면에 들어온다) */
 function FeeAmountCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void }) {
@@ -930,72 +927,34 @@ function ExtrasCell({ fee, onEdit }: { fee: ManagementFee; onEdit: () => void })
       title={title}
       className="-mx-2 rounded-md px-2 py-1 text-left hover:bg-brand-50 disabled:cursor-default disabled:hover:bg-transparent"
     >
-      <span className="font-medium text-brand-700">{formatWon(fee.extraAmount)}</span>
+      {(fee.extraAmount > 0 || fee.ourExtraAmount === 0) && <span className="font-medium text-brand-700">{formatWon(fee.extraAmount)}</span>}
       {fee.extras.map((e) => (
         <p key={e.id} className="whitespace-nowrap text-xs text-slate-500">
           {extraSummary(e)}
+          {e.settleTo === "US" && <span className="ml-1 text-slate-400">· 우리 매출 {formatWon(e.amount)}</span>}
         </p>
       ))}
     </button>
   );
 }
 
-interface ExtraDraft {
-  key: number;
-  item: ManagementFeeExtraItem;
-  quantity: string;
-  unitPrice: string;
-  nights: string;
-  memo: string;
-}
-
-const digits = (v: string) => v.replace(/[^\d]/g, "");
-
-/** 편집 중인 추가요금 줄의 React key */
-let draftSeq = 0;
-
 function ExtrasDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose: () => void; onSaved: () => void }) {
-  const draftOf = (item: ManagementFeeExtraItem, from?: ManagementFee["extras"][number]): ExtraDraft => ({
-    key: ++draftSeq,
-    item,
-    quantity: String(from?.quantity ?? 1),
-    unitPrice: String(from?.unitPrice ?? extraItems[item].unitPrice ?? ""),
-    nights: extraItems[item].perNight ? String(from?.nights ?? fee.nights ?? 1) : "",
-    memo: from?.memo ?? "",
-  });
+  const stayNights = fee.nights ?? 1;
   const [drafts, setDrafts] = useState<ExtraDraft[]>(() =>
-    fee.extras.length ? fee.extras.map((e) => draftOf(e.item, e)) : [draftOf("BBQ")],
+    fee.extras.length ? fee.extras.map((e) => extraDraftFrom(e, fee.roomId, stayNights, false)) : [newExtraDraft("BBQ")],
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const update = (key: number, patch: Partial<ExtraDraft>) => setDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)));
-  const amountOf = (d: ExtraDraft) => {
-    const n = extraItems[d.item].perNight ? Number(d.nights || 0) : 1;
-    return Number(d.unitPrice || 0) * Number(d.quantity || 0) * n;
-  };
-  const problem = (d: ExtraDraft): string | null => {
-    if (!(Number(d.quantity) > 0)) return "수량을 입력해 주세요";
-    if (!(Number(d.unitPrice) > 0)) return "단가를 입력해 주세요";
-    if (extraItems[d.item].perNight && !(Number(d.nights) > 0)) return "박수를 입력해 주세요";
-    if (d.item === "OTHER" && !d.memo.trim()) return "내용을 적어 주세요";
-    return null;
-  };
-  const extraTotal = drafts.reduce((s, d) => s + amountOf(d), 0);
-  const valid = drafts.every((d) => problem(d) === null);
+  const totals = extraTotals(drafts, stayNights);
+  const valid = drafts.every((d) => extraProblem(d, stayNights) === null);
 
   const save = async (list: ExtraDraft[]) => {
     setSaving(true);
     setError(null);
     try {
       await api.put(`/management-fees/${fee.id}/extras`, {
-        extras: list.map((d) => ({
-          item: d.item,
-          quantity: Number(d.quantity),
-          unitPrice: Number(d.unitPrice),
-          nights: extraItems[d.item].perNight ? Number(d.nights) : null,
-          memo: d.memo.trim() || null,
-        })),
+        extras: list.map((d) => extraPayload(d, stayNights)),
       });
       onSaved();
     } catch (e) {
@@ -1003,8 +962,6 @@ function ExtrasDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose: 
       setSaving(false);
     }
   };
-
-  const input = "h-9 w-full rounded-lg border border-slate-300 px-2.5 text-right focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100";
 
   return (
     <Modal open onClose={onClose} title="추가요금">
@@ -1016,80 +973,12 @@ function ExtrasDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose: 
           {formatDate(fee.checkInDate)} 입실 · {fee.nights ?? "-"}박 · {platformLabel[fee.source]} {fee.reservationNumber}
         </p>
         <p className="mt-2 text-xs text-slate-500">
-          손님이 현장에 낼 요금을 숙박비와 함께 우리 계좌로 보낸 경우에만 적습니다. 관리비와 합쳐 현장에 이체합니다.
+          손님이 숙박비와 함께 우리 계좌로 보낸 요금만 적습니다. 정산 대상이 ‘현장 사장님’이면 관리비와 합쳐 현장에 이체하고, ‘우리’면 매출에 더합니다.
         </p>
       </div>
 
       <div className="mt-4 space-y-3">
-        {drafts.map((d) => {
-          const meta = extraItems[d.item];
-          return (
-            <div key={d.key} className="rounded-lg border border-slate-200 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <select
-                  value={d.item}
-                  onChange={(e) => {
-                    const item = e.target.value as ManagementFeeExtraItem;
-                    const m = extraItems[item];
-                    update(d.key, {
-                      item,
-                      unitPrice: m.unitPrice !== null ? String(m.unitPrice) : "",
-                      nights: m.perNight ? String(fee.nights ?? 1) : "",
-                    });
-                  }}
-                  className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium focus:border-brand-500 focus:outline-none"
-                  aria-label="항목"
-                >
-                  {(Object.keys(extraItems) as ManagementFeeExtraItem[]).map((k) => (
-                    <option key={k} value={k}>
-                      {extraItems[k].label}
-                    </option>
-                  ))}
-                </select>
-                <span className="ml-auto text-sm font-semibold">{formatWon(amountOf(d))}</span>
-                <button
-                  type="button"
-                  onClick={() => setDrafts((prev) => prev.filter((x) => x.key !== d.key))}
-                  className="rounded-md px-2 py-1 text-xs text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  aria-label="이 항목 지우기"
-                >
-                  삭제
-                </button>
-              </div>
-              <div className={`mt-2 grid gap-2 ${meta.perNight ? "grid-cols-3" : "grid-cols-2"}`}>
-                <label className="block text-xs text-slate-500">
-                  {d.item === "EXTRA_PERSON" ? "인원" : "수량"}
-                  <input inputMode="numeric" value={d.quantity} onChange={(e) => update(d.key, { quantity: digits(e.target.value) })} className={`mt-1 ${input}`} />
-                </label>
-                {meta.perNight && (
-                  <label className="block text-xs text-slate-500">
-                    박수
-                    <input inputMode="numeric" value={d.nights} onChange={(e) => update(d.key, { nights: digits(e.target.value) })} className={`mt-1 ${input}`} />
-                  </label>
-                )}
-                <label className="block text-xs text-slate-500">
-                  단가{meta.perNight ? " (1박 1인)" : ""}
-                  <input inputMode="numeric" value={d.unitPrice} onChange={(e) => update(d.key, { unitPrice: digits(e.target.value) })} className={`mt-1 ${input}`} />
-                </label>
-              </div>
-              <input
-                value={d.memo}
-                onChange={(e) => update(d.key, { memo: e.target.value })}
-                placeholder={d.item === "OTHER" ? "내용 (필수), 예: 숯 추가" : "메모 (선택)"}
-                className="mt-2 h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-100"
-              />
-              {problem(d) && <p className="mt-1 text-xs text-amber-700">{problem(d)}</p>}
-            </div>
-          );
-        })}
-
-        <div className="flex flex-wrap gap-2">
-          {(Object.keys(extraItems) as ManagementFeeExtraItem[]).map((k) => (
-            <Button key={k} size="sm" variant="ghost" onClick={() => setDrafts((prev) => [...prev, draftOf(k)])}>
-              + {extraItems[k].label}
-            </Button>
-          ))}
-        </div>
+        <ExtrasEditor drafts={drafts} onChange={setDrafts} stayNights={stayNights} />
 
         <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm">
           <div className="flex justify-between text-slate-500">
@@ -1097,14 +986,20 @@ function ExtrasDialog({ fee, onClose, onSaved }: { fee: ManagementFee; onClose: 
             <span>{formatWon(fee.amount)}</span>
           </div>
           <div className="flex justify-between text-slate-500">
-            <span>추가요금</span>
-            <span>{formatWon(extraTotal)}</span>
+            <span>추가요금 (현장 사장님)</span>
+            <span>{formatWon(totals.site)}</span>
           </div>
           <div className="mt-1 flex justify-between border-t border-slate-200 pt-1 font-semibold">
             <span>현장에 이체할 금액</span>
-            <span>{formatWon(fee.amount + extraTotal)}</span>
+            <span>{formatWon(fee.amount + totals.site)}</span>
           </div>
-          {fee.verificationStatus === "VERIFIED" && extraTotal !== fee.extraAmount && (
+          {totals.ours > 0 && (
+            <div className="mt-1 flex justify-between text-slate-500">
+              <span>우리 매출에 더할 추가요금</span>
+              <span>{formatWon(totals.ours)}</span>
+            </div>
+          )}
+          {fee.verificationStatus === "VERIFIED" && totals.site !== fee.extraAmount && (
             <p className="mt-1 text-xs text-amber-700">이미 확인한 건이라 저장하면 &lsquo;다시 확인&rsquo;으로 바뀝니다.</p>
           )}
         </div>
