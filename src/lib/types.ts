@@ -66,10 +66,14 @@ export type FeePaymentStatus = "NONE" | "UNPAID" | "PAID" | "PAID_CHANGED";
 
 export type ManagementFeeExtraItem = "BBQ" | "EXTRA_PERSON" | "OTHER";
 
-/** 관리비와 함께 현장에 넘겨 줄 추가요금 한 건. 금액 = 단가 × 수량 × 박수 */
+/** 추가요금 정산 대상. SITE: 현장 사장님 (관리비와 같이 이체), US: 우리 (매출에 포함) */
+export type ExtraSettleTo = "SITE" | "US";
+
+/** 손님에게 숙박비와 함께 받은 추가요금 한 건. 금액 = 단가 × 수량 × 박수 */
 export interface ManagementFeeExtra {
   id: number;
   item: ManagementFeeExtraItem;
+  settleTo: ExtraSettleTo;
   unitPrice: number;
   /** 수량 (추가인원은 인원) */
   quantity: number;
@@ -113,8 +117,11 @@ export interface ManagementFee {
   /** 관리비 (추가요금 제외) */
   amount: number;
   extras: ManagementFeeExtra[];
+  /** 현장 몫 추가요금 합계 */
   extraAmount: number;
-  /** 현장에 이체할 금액 = 관리비 + 추가요금. 입금 완료·확인은 이 금액 기준 */
+  /** 우리 몫 추가요금 합계. grossAmount·netAmount에 포함, 지급액에는 빠짐 */
+  ourExtraAmount: number;
+  /** 현장에 이체할 금액 = 관리비 + 현장 몫 추가요금. 입금 완료·확인은 이 금액 기준 */
   payableAmount: number;
   /** 이 객실의 매출(판매가)과 정산금액. 관리비 화면에서만, 모르면 null */
   grossAmount: number | null;
@@ -195,6 +202,10 @@ export interface Reservation {
   netAmount: number | null;
   /** 현장 객실 변경 차액 합계 (grossAmount·netAmount에 포함). 슈퍼어드민만 */
   roomChangeDifference: number | null;
+  /** 함께 받아 현장에 넘겨 줄 추가요금 (grossAmount·netAmount에 없음). 슈퍼어드민만 */
+  siteExtraAmount: number | null;
+  /** 우리 몫 추가요금 (grossAmount·netAmount에 포함). 슈퍼어드민만 */
+  ourExtraAmount: number | null;
   managementFee: number | null;
   /** OWNER: 외부 소유주 계좌로 직접 입금 (매출 제외) */
   paymentReceiver: "US" | "OWNER";
